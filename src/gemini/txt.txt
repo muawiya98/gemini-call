@@ -1,0 +1,134 @@
+import { WebSocket } from 'ws';
+import { Logger } from '@nestjs/common';
+
+export class GeminiRealtimeHandler {
+  private readonly logger = new Logger(GeminiRealtimeHandler.name);
+  private geminiWs: WebSocket;
+  private pendingMessages: string[] = [];
+
+  constructor(
+    private readonly apiKey: string,
+    private readonly voiceInstructions: string,
+    private readonly ragEnabled: boolean = false,
+  ) {}
+
+  public async start(): Promise<WebSocket> {
+    // FIX: The API key must be passed as a query parameter, not an Authorization header.
+    // The Gemini Realtime API uses a different authentication method for its WebSocket.
+    this.geminiWs = new WebSocket(
+      `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${this.apiKey}`,
+    );
+
+    this.geminiWs.on('open', this.onOpen.bind(this));
+    this.geminiWs.on('message', this.onMessage.bind(this));
+    this.geminiWs.on('close', this.onClose.bind(this));
+    this.geminiWs.on('error', this.onError.bind(this));
+
+    return this.geminiWs;
+  }
+
+  private safeSend(message: any) {
+    try {
+      const msg =
+        typeof message === 'string' ? message : JSON.stringify(message);
+
+      if (this.geminiWs?.readyState === WebSocket.OPEN) {
+        this.geminiWs.send(msg);
+      } else {
+        this.logger.warn('Gemini WS not open yet, queueing message...');
+        this.pendingMessages.push(msg);
+      }
+    } catch (err) {
+      this.logger.error('Error in safeSend:', err);
+    }
+  }
+
+  private onOpen() {
+    this.logger.log('Connected to Gemini WebSocket');
+
+    const sessionUpdate = {
+      setup: {
+        model: 'models/gemini-2.5-flash-preview-native-audio-dialog',
+        // inputAudioFormat: {
+        //   format: 'MULAW', // instead of mimeType
+        // },
+        // outputAudioFormat: {
+        //   format: 'MULAW',
+        // },
+        // voiceConfig: {
+        //   prebuiltVoiceConfig: {
+        //     voiceName: 'Enceladus',
+        //   },
+        // },
+        systemInstruction: {
+          parts: [{ text: this.voiceInstructions }],
+        },
+        generationConfig: {
+          temperature: 0.6,
+        },
+      },
+    };
+
+    this.logger.log(`sending session.update`);
+    // this.safeSend(sessionUpdate);
+    this.geminiWs.send(JSON.stringify(sessionUpdate));
+  }
+
+  private sendInitialConversationItem() {
+    this.logger.log(`in sendInitialConversationItem`);
+    const greeting = 'Hello! I am your Gemini Realtime Assistant �';
+
+    this.safeSend({
+      type: 'input',
+      role: 'user',
+      parts: [{ text: greeting }],
+    });
+
+    this.safeSend({
+      type: 'response.create',
+    });
+  }
+
+  private async onMessage(data: WebSocket.RawData) {
+    try {
+      const response = JSON.parse(data.toString());
+      this.logger.debug(`Gemini event: ${response.type}`);
+
+      switch (response.type) {
+        case 'error':
+          this.logger.error(`Received error: ${JSON.stringify(response)}`);
+          break;
+
+        case 'session.update.done':
+          this.logger.log(
+            'Session update acknowledged, sending initial conversation.',
+          );
+          // NEW: Only send the initial message after the session has been confirmed.
+          this.sendInitialConversationItem();
+          break;
+
+        case 'response.audio.delta':
+          this.logger.log('Received audio chunk (base64)');
+          break;
+
+        case 'response.text.delta':
+          this.logger.log(`Assistant text: ${response.text}`);
+          break;
+
+        case 'response.done':
+          this.logger.debug('Response completed.');
+          break;
+      }
+    } catch (err) {
+      this.logger.error('Error parsing Gemini message:', err);
+    }
+  }
+
+  private async onError(err: any) {
+    this.logger.error('Gemini WS Error:', err);
+  }
+
+  private onClose(code, reason) {
+    this.logger.error(`Gemini WebSocket closed: ${code} ${reason.toString()}`);
+  }
+}
