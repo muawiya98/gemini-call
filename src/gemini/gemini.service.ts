@@ -9,7 +9,9 @@ export class GeminiService implements OnModuleInit {
   async onModuleInit() {
     this.handler = new GeminiRealtimeHandler(
       process.env.GEMINI_API_KEY?? '',
-      `You are a helpful assistant. you start talking by saying 'Hello, How are you today' `,
+      `You are a helpful assistant. you start talking by saying.
+      Use webSearch function call when the user ask you about the weather in syria
+      `,
     );
     await this.handler.start();
     this.logger.log('Gemini Realtime started');
